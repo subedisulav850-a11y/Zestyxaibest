@@ -47,8 +47,8 @@ dialog::backdrop{background:#000a}dialog label{display:block;margin:10px 0 4px;c
 <textarea id="in" rows="1" placeholder="Message Zesty AI…"></textarea><button id="sd">Send</button></div></section></div>
 
 <dialog id="dg"><h3 style="margin:0">Settings</h3>
-<label>Anthropic API key (stays in this browser)</label><input id="k" type="password" placeholder="sk-ant-...">
-<label>Model</label><input id="md" placeholder="claude-sonnet-5-6">
+<label>Pollinations key (optional, from enter.pollinations.ai; empty = free public API)</label><input id="k" type="password" placeholder="leave empty for free mode">
+<label>Model (empty = provider default)</label><input id="md" placeholder="default">
 <label>System prompt</label><textarea id="sp" rows="4"></textarea>
 <div style="display:flex;gap:8px;margin-top:14px"><button id="ok" style="flex:1">Save</button><button class="g" id="cl">Close</button></div></dialog>
 
@@ -57,7 +57,7 @@ dialog::backdrop{background:#000a}dialog label{display:block;margin:10px 0 4px;c
 const $=s=>document.querySelector(s),LS=localStorage;
 const J=(k,d)=>{try{return JSON.parse(LS.getItem(k))??d}catch{return d}};
 let user=LS.getItem("z_user"),chats=[],cur=null,files=[];
-const DEF={model:"claude-sonnet-5-6",system:"You are Zesty AI, a sharp, helpful assistant."};
+const DEF={model:"",system:"You are Zesty AI, a sharp, helpful assistant."};
 const cfg=()=>({...DEF,...J("z_cfg:"+user,{})});
 const hash=async s=>[...new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode("zesty:"+s)))].map(b=>b.toString(16).padStart(2,"0")).join("");
 const save=()=>LS.setItem("z_chats:"+user,JSON.stringify(chats));
@@ -95,6 +95,13 @@ $("#dc").onclick=()=>{if(!cur||!confirm("Delete this chat?"))return;chats=chats.
 
 $("#at").onclick=()=>$("#fi").click();
 function chips(){$("#chips").innerHTML="";files.forEach((f,i)=>{const s=document.createElement("span");s.className="chip";s.textContent=f.name+" ✕";s.onclick=()=>{files.splice(i,1);chips()};$("#chips").append(s)})}
+const toOA=m=>{
+  if(!Array.isArray(m.content))return{role:m.role,content:m.content};
+  const parts=m.content.map(b=>b.type==="text"?{type:"text",text:b.text}
+    :b.type==="image"?{type:"image_url",image_url:{url:`data:${b.source.media_type};base64,${b.source.data}`}}
+    :{type:"text",text:"[PDF attached - PDFs are not supported by this provider]"});
+  return parts.every(p=>p.type==="text")?{role:m.role,content:parts.map(p=>p.text).join("\n\n")}:{role:m.role,content:parts};
+};
 const b64=f=>new Promise((r,j)=>{const x=new FileReader();x.onload=()=>r(x.result.split(",")[1]);x.onerror=j;x.readAsDataURL(f)});
 $("#fi").onchange=async e=>{
   for(const f of e.target.files){
@@ -109,8 +116,7 @@ $("#fi").onchange=async e=>{
 let busy=false;
 async function send(){
   if(busy)return;const t=$("#in").value.trim();if(!t&&!files.length)return;
-  const c=cfg();const key=LS.getItem("z_key:"+user);
-  if(!key){$("#dg").showModal();return}
+  const c=cfg();const key=LS.getItem("z_key:"+user)||"";
   const content=[...files.map(f=>f.block),{type:"text",text:t||"(see attached)"}];
   cur.msgs.push({role:"user",content});
   if(cur.title==="New chat"&&t){cur.title=t.slice(0,40);$("#ct").textContent=cur.title}
@@ -118,15 +124,15 @@ async function send(){
   const out=document.createElement("div");out.className="m a";out.textContent="…";$("#msgs").append(out);$("#msgs").scrollTop=1e9;
   busy=true;$("#sd").disabled=true;
   try{
-    const r=await fetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:{
-      "content-type":"application/json","x-api-key":key,"anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
-      body:JSON.stringify({model:c.model,max_tokens:4096,system:c.system,stream:true,messages:cur.msgs.map(m=>({role:m.role,content:m.content}))})});
+    const hd={"content-type":"application/json"};if(key)hd.authorization="Bearer "+key;
+    const r=await fetch(key?"https://gen.pollinations.ai/v1/chat/completions":"https://text.pollinations.ai/openai",{method:"POST",headers:hd,
+      body:JSON.stringify({model:c.model||(key?"openai":undefined),stream:true,messages:[{role:"system",content:c.system},...cur.msgs.map(toOA)]})});
     if(!r.ok)throw new Error(r.status+" "+(await r.text()).slice(0,300));
     const rd=r.body.getReader(),dec=new TextDecoder();let buf="",txt="";out.textContent="";
     for(;;){const{done,value}=await rd.read();if(done)break;buf+=dec.decode(value,{stream:true});
       const lines=buf.split("\n");buf=lines.pop();
       for(const l of lines){if(!l.startsWith("data:"))continue;
-        try{const ev=JSON.parse(l.slice(5));if(ev.type==="content_block_delta"&&ev.delta.type==="text_delta"){txt+=ev.delta.text;out.textContent=txt;$("#msgs").scrollTop=1e9}}catch{}}}
+        try{const ev=JSON.parse(l.slice(5));const dl=ev.choices&&ev.choices[0]&&ev.choices[0].delta&&ev.choices[0].delta.content;if(dl){txt+=dl;out.textContent=txt;$("#msgs").scrollTop=1e9}}catch{}}}
     cur.msgs.push({role:"assistant",content:txt||"(empty reply)"});save();
   }catch(e){out.textContent="Error: "+e.message;cur.msgs.pop();save()}
   busy=false;$("#sd").disabled=false;
